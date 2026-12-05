@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Reaction Time Test</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background-color: #f44336; /* red */
+      color: white;
+      font-family: sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 2em;
+      user-select: none;
+      cursor: pointer;
+      transition: background-color 0.2s;
+    }
+  </style>
+</head>
+<body>
+  <div id="message">Click to start</div>
+
+  <script>
+    const message = document.getElementById('message');
+    let startTime = 0;
+    let timeout = null;
+    let waitingForClick = false;
+
+    function startTest() {
+      message.textContent = "Wait for green...";
+      document.body.style.backgroundColor = "#f44336"; // red
+      waitingForClick = false;
+
+      const delay = Math.random() * 4000 + 1000; // 1s to 5s
+
+      timeout = setTimeout(() => {
+        document.body.style.backgroundColor = "#4CAF50"; // green
+        message.textContent = "CLICK!";
+        startTime = Date.now();
+        waitingForClick = true;
+      }, delay);
+    }
+
+    function handleClick() {
+      if (waitingForClick) {
+        const reactionTime = Date.now() - startTime;
+        message.textContent = `Your reaction time: ${reactionTime} ms. Click to try again.`;
+        waitingForClick = false;
+      } else {
+        clearTimeout(timeout);
+        startTest();
+      }
+    }
+
+    document.body.addEventListener("click", handleClick);
+  </script>
+</body>
+</html>
