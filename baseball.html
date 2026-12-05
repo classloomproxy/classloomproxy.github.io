@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GitHub Browser</title>
+<style>
+  :root {
+    --bg: #f3f4f6; --bar: #e5e7eb; --field: #ffffff; --ink: #1c2330; --muted: #5b6574;
+    --line: #c9ced6; --accent: #1f6feb; --accent-ink: #ffffff; --page: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12161c; --bar: #1b212a; --field: #0f1318; --ink: #e6e9ee; --muted: #98a2b1;
+      --line: #313a47; --accent: #4c8dff; --accent-ink: #0b1220; --page: #ffffff;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; flex-direction: column; background: var(--bg); color: var(--ink);
+    font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .bar { display: flex; gap: 6px; padding: 8px; background: var(--bar); border-bottom: 1px solid var(--line); }
+  button {
+    font: inherit; color: var(--ink); background: transparent; border: 1px solid transparent;
+    border-radius: 6px; min-width: 38px; height: 38px; cursor: pointer;
+  }
+  button:hover:not(:disabled) { background: var(--field); border-color: var(--line); }
+  button:disabled { color: var(--muted); opacity: .5; cursor: default; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  form { flex: 1; display: flex; min-width: 0; }
+  #address {
+    flex: 1; min-width: 0; height: 38px; padding: 0 12px; font: inherit; color: var(--ink);
+    background: var(--field); border: 1px solid var(--line); border-radius: 6px;
+  }
+  #stage { flex: 1; position: relative; background: var(--page); }
+  iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--page); }
+  #notice {
+    position: absolute; inset: 0; display: none; align-items: center; justify-content: center;
+    padding: 24px; background: var(--bg);
+  }
+  #notice.show { display: flex; }
+  #notice div { max-width: 460px; }
+  #notice h1 { font-size: 20px; margin: 0 0 8px; }
+  #notice p { margin: 0 0 14px; color: var(--muted); }
+  #notice form { gap: 8px; }
+  #notice button { background: var(--accent); color: var(--accent-ink); padding: 0 16px; }
+  body.no-bar .bar, body.no-bar #status { display: none; }
+  #status { height: 3px; background: var(--accent); width: 0; transition: width .3s; }
+  #status.busy { width: 70%; }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <button id="back" title="Back" aria-label="Back" disabled>&#8592;</button>
+    <button id="fwd" title="Forward" aria-label="Forward" disabled>&#8594;</button>
+    <button id="reload" title="Reload" aria-label="Reload">&#8635;</button>
+    <button id="home" title="Home" aria-label="Home">&#8962;</button>
+    <form id="go">
+      <input id="address" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+             placeholder="Search Bing, type a site, owner/repo, or &quot;google baseball&quot;" aria-label="Address">
+    </form>
+    <button id="settings" title="Proxy settings" aria-label="Proxy settings">&#9881;</button>
+  </div>
+  <div id="status"></div>
+  <div id="stage">
+    <iframe id="view" title="Page" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+    <div id="notice">
+      <div>
+        <h1>Connect your proxy</h1>
+        <p>This page is static, so it needs a small backend to fetch GitHub for it. Paste the URL of your deployed Cloudflare Worker (see the README steps).</p>
+        <form id="setup">
+          <input id="workerUrl" type="url" placeholder="https://github-browser.yourname.workers.dev" aria-label="Worker URL" style="flex:1;height:38px;padding:0 12px;font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:6px">
+          <button type="submit">Save</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+<script>window.PRESET = { go: "baseball", noBar: true };</script>
+<script>
+(function () {
+  // Optional: hard-code your worker here so visitors don't have to enter it.
+  var DEFAULT_WORKER = "https://still-recipe-5124.snooka316.workers.dev";
+  var HOME = "https://www.bing.com/";
+
+  // Pages like baseball.html set window.PRESET = {go: "...", noBar: true} so no ?query is needed
+  var PRESET = window.PRESET || {};
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  // Hide the toolbar when the address contains no-bar: /no-bar, ?no-bar or #no-bar
+  if (PRESET.noBar || /(^|[\/?&#])no-bar(\/|&|$)/.test(location.pathname + location.search + location.hash)) {
+    document.body.classList.add("no-bar");
+  }
+  var view = $("view"), address = $("address"), notice = $("notice"), status = $("status");
+  var stack = [], pos = -1, pending = null;
+
+  function store(k, v) {
+    try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) {}
+    return null;
+  }
+  function worker() { return (DEFAULT_WORKER || store("worker") || "").replace(/\/+$/, ""); }
+
+  function normalize(input) {
+    var s = input.trim();
+    if (!s) return HOME;
+    var low = s.toLowerCase();
+    if (/^(google|doodle) ?baseball$|^baseball$/.test(low))                     // shortcut: Doodle Baseball game
+      return "https://www.google.com/logos/2019/july4th19/r6/july4th19.html";
+    if (/^https?:\/\//i.test(s)) return s;
+    if (/^[^\s\/]+\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(s)) return "https://" + s;  // example.com
+    if (/^[\w.-]+\/[\w.-]+$/.test(s)) return "https://github.com/" + s;       // owner/repo
+    if (/^(www\.)?github\.com(\/|$)/i.test(s)) return "https://" + s.replace(/^www\./i, "");
+    return "https://www.bing.com/search?q=" + encodeURIComponent(s);             // anything else: search Bing
+  }
+
+  function load(url, push) {
+    if (!worker()) { notice.classList.add("show"); return; }
+    notice.classList.remove("show");
+    pending = url;
+    if (push !== false) { stack = stack.slice(0, pos + 1); stack.push(url); pos = stack.length - 1; }
+    address.value = url;
+    status.classList.add("busy");
+    view.src = worker() + "/?url=" + encodeURIComponent(url);
+    buttons();
+  }
+
+  function buttons() {
+    $("back").disabled = pos <= 0;
+    $("fwd").disabled = pos >= stack.length - 1;
+  }
+
+  view.addEventListener("load", function () { status.classList.remove("busy"); });
+
+  // The proxied page reports where it is, so the address bar and history stay in sync.
+  window.addEventListener("message", function (e) {
+    if (e.source !== view.contentWindow || !e.data || e.data.type !== "proxy-nav") return;
+    var url = e.data.url;
+    if (url !== stack[pos]) {
+      stack = stack.slice(0, pos + 1); stack.push(url); pos = stack.length - 1;
+    }
+    address.value = url;
+    if (e.data.title) document.title = e.data.title + " – GitHub Browser";
+    status.classList.remove("busy");
+    buttons();
+  });
+
+  $("go").addEventListener("submit", function (e) { e.preventDefault(); load(normalize(address.value)); });
+  $("back").addEventListener("click", function () { if (pos > 0) { pos--; load(stack[pos], false); } });
+  $("fwd").addEventListener("click", function () { if (pos < stack.length - 1) { pos++; load(stack[pos], false); } });
+  $("reload").addEventListener("click", function () { if (stack[pos]) load(stack[pos], false); });
+  $("home").addEventListener("click", function () { load(HOME); });
+  $("settings").addEventListener("click", function () { $("workerUrl").value = worker(); notice.classList.add("show"); });
+  $("setup").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var v = $("workerUrl").value.trim();
+    if (!/^https:\/\//i.test(v)) return;
+    store("worker", v);
+    load(stack[pos] || HOME, !stack.length);
+  });
+
+  // ?go=example.com opens that site first (works with or without no-bar)
+  // Everything after "go=" is the address, so links with unencoded ? and & still work.
+  // Put go= last: ?no-bar&go=https://example.com/page?a=1&b=2
+  var go = "";
+  var gm = location.search.match(/[?&]go=(.*)$/);
+  if (gm) {
+    go = gm[1];
+    if (/%[0-9a-f]{2}/i.test(go)) { try { go = decodeURIComponent(go); } catch (e) {} }
+  }
+  if (PRESET.go) go = PRESET.go;
+  var START = go ? normalize(go) : HOME;
+
+  if (worker()) load(START); else notice.classList.add("show");
+})();
+</script>
+</body>
+</html>
